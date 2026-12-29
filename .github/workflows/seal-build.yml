@@ -1,0 +1,93 @@
+# Seal build: upstream builds and tests spring-data-commons on Jenkins only
+# (see Jenkinsfile / ci/pipeline.properties). This workflow mirrors its two test
+# stages -- "baseline (main)" on JDK 17 and "baseline (next)" on JDK 21 -- with the
+# same Maven command, and uploads the jar built on the main (JDK 17) leg.
+
+name: Seal build
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: 'Surefire -Dtest selector; empty runs the full suite'
+        required: false
+        default: ''
+
+jobs:
+  build:
+    name: Build and test (JDK ${{ matrix.java }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        java: [ '17', '21' ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ matrix.java }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+
+      - name: Build and test
+        shell: bash
+        run: |
+          GATES="-Dcheckstyle.skip=true -Dspotbugs.skip=true -Dpmd.skip=true -Denforcer.skip=true -Dmaven.javadoc.skip=true -Drat.skip=true -Dspotless.check.skip=true -Djacoco.skip=true -Dspring-javaformat.skip=true"
+          if [ -n "${{ inputs.test-filter }}" ]; then
+            ./mvnw -s settings.xml clean dependency:list verify -Dsort -B -U $GATES -Dtest='${{ inputs.test-filter }}' -Dsurefire.failIfNoSpecifiedTests=false
+          else
+            ./mvnw -s settings.xml clean dependency:list verify -Dsort -B -U $GATES
+          fi
+
+      - name: Test summary and skipped tests
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'EOF'
+          import glob, collections
+          import xml.etree.ElementTree as ET
+          # Surefire records no message for JUnit 5 / AssertJ assumption aborts, so the
+          # reasons of the assumptions upstream's tests declare are spelled out here.
+          KNOWN = {
+              'org.springframework.data.util.KotlinReflectionUtilsUnitTests':
+                  'assumption in @BeforeEach assumeThat(Version.javaVersion()).isLessThan(9.0): test only runs on Java 8, this leg runs JDK 17/21',
+              'org.springframework.data.querydsl.binding.QuerydslPredicateBuilderUnitTests':
+                  'assumption javaVersion startsWith("1.8"): "QueryDSL isn\'t Java 11 ready https://github.com/querydsl/querydsl/issues/2151"',
+              'org.springframework.data.mapping.model.ClassGeneratingPropertyAccessorFactoryTests':
+                  'assumption assumeThat(propertyName).isNotEmpty(): this parameter row has no property name, it only checks accessor support',
+          }
+          total = fail = err = skip = 0
+          skipped = collections.defaultdict(list)
+          for f in sorted(glob.glob('target/surefire-reports/TEST-*.xml')):
+              root = ET.parse(f).getroot()
+              for tc in root.iter('testcase'):
+                  total += 1
+                  name = f"{tc.get('classname')}.{tc.get('name')}"
+                  if tc.find('failure') is not None:
+                      fail += 1
+                  elif tc.find('error') is not None:
+                      err += 1
+                  else:
+                      s = tc.find('skipped')
+                      if s is not None:
+                          skip += 1
+                          reason = (s.get('message') or (s.text or '').strip() or KNOWN.get(tc.get('classname'))
+                                    or 'aborted by an assumption / @Disabled in the test source; Surefire recorded no message').strip().replace('\n', ' ')
+                          skipped[reason].append(name)
+          if skipped:
+              print('Skipped tests by reason:')
+              for reason, names in skipped.items():
+                  print(f"  SKIPPED ({len(names)}) reason: {reason} -> {', '.join(names)}")
+          print(f"SEAL TEST SUMMARY: tests={total} passed={total - fail - err - skip} failures={fail} errors={err} skipped={skip}")
+          EOF
+
+      - name: Upload jar
+        if: matrix.java == '17'
+        uses: actions/upload-artifact@v4
+        with:
+          name: spring-data-commons-jar
+          path: target/spring-data-commons-3.3.1.jar
+          if-no-files-found: error
