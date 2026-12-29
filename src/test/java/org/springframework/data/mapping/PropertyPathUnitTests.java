@@ -25,7 +25,9 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.data.util.Lazy;
 import org.springframework.data.util.TypeInformation;
+import org.springframework.test.util.ReflectionTestUtils;
 
 /**
  * Unit tests for {@link PropertyPath}.
@@ -452,6 +454,27 @@ class PropertyPathUnitTests {
 
 		assertThatIllegalArgumentException() //
 			.isThrownBy(() -> PropertyPath.from(path, Left.class));
+	}
+
+	@Test // GH-3492
+	@SuppressWarnings("unchecked")
+	void doesNotRetainUnresolvablePropertyNamesInTypeInformation() {
+
+		TypeInformation<FooBar> type = TypeInformation.of(FooBar.class);
+
+		for (int i = 0; i < 1000; i++) {
+
+			String path = "unknownProperty" + i;
+
+			assertThatExceptionOfType(PropertyReferenceException.class) //
+					.isThrownBy(() -> PropertyPath.from(path, type));
+		}
+
+		Lazy<Map<String, TypeInformation<?>>> properties = (Lazy<Map<String, TypeInformation<?>>>) ReflectionTestUtils
+				.getField(type, "fields");
+
+		assertThat(properties.get()).containsKey("name");
+		assertThat(properties.get().keySet()).noneMatch(it -> it.startsWith("unknown"));
 	}
 
 	@Test // DATACMNS-1304

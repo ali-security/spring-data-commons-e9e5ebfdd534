@@ -35,6 +35,7 @@ import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.core.ResolvableType;
 import org.springframework.data.geo.GeoResults;
 import org.springframework.data.repository.Repository;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.util.ReflectionUtils;
 
 /**
@@ -378,6 +379,42 @@ public class TypeDiscovererUnitTests {
 		assertThat(domainType.isAssignableFrom(actualType)).isTrue();
 	}
 
+	@Test // GH-3500
+	void superclassFieldsDoNotHideSubclassFields() {
+
+		TypeDiscoverer<?> discoverer = TypeDiscoverer.ofCached(ResolvableType.forClass(TheOne.class));
+
+		assertThat(discoverer.getProperty("theOne").getType()).isEqualTo(String.class);
+	}
+
+	@Test // GH-3492
+	@SuppressWarnings("unchecked")
+	void doesNotRetainUnknownPropertyNames() {
+
+		TypeInformation<?> information = TypeInformation.of(SuperclassWithProperties.class);
+
+		for (int i = 0; i < 10_000; i++) {
+			assertThat(information.getProperty("unknown" + i)).isNull();
+		}
+
+		Lazy<Map<String, TypeInformation<?>>> fields = (Lazy<Map<String, TypeInformation<?>>>) ReflectionTestUtils
+				.getField(information, "fields");
+
+		assertThat(fields.get()).containsKeys("theOne", "theOther");
+		assertThat(fields.get().keySet()).noneMatch(it -> it.startsWith("unknown"));
+	}
+
+	@Test // GH-3492
+	void resolvesFieldsAndAccessorOnlyProperties() {
+
+		TypeInformation<?> information = TypeInformation.of(TypeWithAccessorOnlyProperty.class);
+
+		assertThat(information.getProperty("field").getType()).isEqualTo(Long.class);
+		assertThat(information.getProperty("accessorOnly").getType()).isEqualTo(Integer.class);
+		assertThat(information.getProperty("Field")).isNull();
+		assertThat(information.getProperty("unknown")).isNull();
+	}
+
 	class Person {
 
 		Addresses addresses;
@@ -484,6 +521,24 @@ public class TypeDiscovererUnitTests {
 
 	static abstract class SomeType<Self extends SomeType<Self>> {
 
+	}
+
+	static class SuperclassWithProperties {
+		private CharSequence theOne;
+		private String theOther;
+	}
+
+	class TheOne extends SuperclassWithProperties {
+		private String theOne;
+	}
+
+	static class TypeWithAccessorOnlyProperty {
+
+		private Long field;
+
+		public Integer getAccessorOnly() {
+			return 0;
+		}
 	}
 
 	@SuppressWarnings("rawtypes")
